@@ -32,6 +32,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check breaking update policy
         id: breaking_guard
@@ -46,6 +47,10 @@ jobs:
         id: sync
         if: steps.breaking_guard.outputs.blocked != 'true'
         shell: bash
+        env:
+          # GITHUB_TOKEN 无法推送 .github/workflows 下的改动，这里用带 workflow 权限的 PAT
+          # GITHUB_TOKEN cannot push workflow file changes; use a PAT with the workflow scope.
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -66,6 +71,12 @@ jobs:
             exit 1
           fi
 
+          if [ -z "${SYNC_TOKEN:-}" ]; then
+            echo "::error::缺少 SYNC_TOKEN Secret，无法推送 workflow 变更。请在仓库 Secrets 中添加 SYNC_TOKEN。 / SYNC_TOKEN secret is missing; add it in repository secrets."
+            exit 1
+          fi
+
+          git remote set-url origin "https://x-access-token:${SYNC_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git push origin HEAD:main
 
       - name: Complete breaking update notices
