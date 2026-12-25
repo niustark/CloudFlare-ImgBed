@@ -19,7 +19,7 @@ export function defaultAIConfig() {
         schemaVersion: 1, revision: 0, enabled: false,
         providers: [], models: [], defaultModelId: '', promptOverrides: {},
         capabilities: {
-            'image.tags': { enabled: true, autoTagOnUpload: false, modelId: '', promptId: capabilities['image.tags'].promptId, language: 'zh-CN', maxTags: 6, preferredTags: [] },
+            'image.tags': { enabled: false, autoTagOnUpload: false, modelId: '', promptId: capabilities['image.tags'].promptId, language: 'zh-CN', maxTags: 6, preferredTags: [] },
             'image.description': { enabled: false, autoDescribeOnUpload: false, maxLength: DEFAULT_DESCRIPTION_LENGTH, modelId: '', promptId: capabilities['image.description'].promptId, language: 'zh-CN' },
             'image.ocr': { enabled: false, modelId: '', promptId: capabilities['image.ocr'].promptId }
         },
@@ -31,19 +31,22 @@ export function capabilityModelId(config, capability) {
     return config.capabilities[capability]?.modelId || config.defaultModelId;
 }
 
-export function validateProviderURL(value, env = {}) {
+export function getVisionProvider(config, capability) {
+    const modelId = capabilityModelId(config, capability);
+    const model = config.models.find(item => item.id === modelId);
+    if (!model?.vision) return;
+    return config.providers.find(item => item.id === model.providerId && item.enabled);
+}
+
+export function validateProviderURL(value) {
     let url;
     try { url = new URL(value); } catch { fail('Invalid provider Base URL.'); }
     if (url.username || url.password || url.search || url.hash) fail('Base URL cannot contain credentials, query parameters or fragments.');
-    const host = url.hostname.toLowerCase();
-    const local = host === 'localhost' || host.endsWith('.localhost') || !host.includes('.') ||
-        host.startsWith('[') || /^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host);
-    if (env.AI_ALLOW_PRIVATE_ENDPOINTS !== 'true' && (local || url.protocol !== 'https:')) fail('Use a public HTTPS provider URL.');
     if (!['http:', 'https:'].includes(url.protocol)) fail('Unsupported provider URL protocol.');
     return url.toString().replace(/\/$/, '');
 }
 
-export function normalizeAIConfig(input, env = {}) {
+export function normalizeAIConfig(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) fail('Invalid AI settings.');
     const config = defaultAIConfig();
     config.enabled = input.enabled === true;
@@ -62,7 +65,7 @@ export function normalizeAIConfig(input, env = {}) {
         if (provider.credential?.source && provider.credential.source !== 'stored') fail('API Keys must be encrypted using AI_CONFIG_SECRET.');
         const credential = { source: 'stored' };
         return { id: id(provider.id), name: text(provider.name), protocol: provider.protocol,
-            baseUrl: validateProviderURL(text(provider.baseUrl, 500), env), enabled: provider.enabled !== false, credential };
+            baseUrl: validateProviderURL(text(provider.baseUrl, 500)), enabled: provider.enabled !== false, credential };
     });
     config.models = input.models.map(model => {
         if (!model || !config.providers.some(provider => provider.id === model.providerId)) fail('Model refers to a missing provider.');
@@ -82,9 +85,8 @@ export function normalizeAIConfig(input, env = {}) {
         options.enabled = (submitted.enabled ?? options.enabled) === true;
         options.modelId = text(submitted.modelId ?? '', 64);
         if (options.modelId && !config.models.some(model => model.id === options.modelId)) fail('Feature refers to a missing model.');
-        if (config.enabled && options.enabled) {
-            const model = config.models.find(model => model.id === capabilityModelId(config, key));
-            if (!model?.vision || !config.providers.find(item => item.id === model.providerId)?.enabled) fail('Choose an enabled vision model.');
+        if (config.enabled && options.enabled && !getVisionProvider(config, key)) {
+            fail('Choose an enabled vision model.');
         }
         if ('language' in options) {
             options.language = submitted.language ?? options.language;
@@ -163,7 +165,7 @@ async function masterKey(env) {
     return crypto.subtle.importKey('raw', hash, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 export async function prepareAIConfig(input, old, env, temporary = false) {
-    const config = normalizeAIConfig(input, env);
+    const config = normalizeAIConfig(input);
     for (const provider of config.providers) {
         const submitted = input.providers.find(item => item.id === provider.id);
         const existing = old.providers.find(item => item.id === provider.id);
